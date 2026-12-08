@@ -15,13 +15,13 @@ The TypeScript and JavaScript client for [Desktop Accounting API](https://www.de
 npm install @desktopaccountingapi/quickbooks-desktop
 ```
 
-The current version is **0.12.3**. To pin it exactly:
+The current version is **0.12.4**. To pin it exactly:
 
 ```sh
-npm install @desktopaccountingapi/quickbooks-desktop@0.12.3
-pnpm add @desktopaccountingapi/quickbooks-desktop@0.12.3
-yarn add @desktopaccountingapi/quickbooks-desktop@0.12.3
-bun add @desktopaccountingapi/quickbooks-desktop@0.12.3
+npm install @desktopaccountingapi/quickbooks-desktop@0.12.4
+pnpm add @desktopaccountingapi/quickbooks-desktop@0.12.4
+yarn add @desktopaccountingapi/quickbooks-desktop@0.12.4
+bun add @desktopaccountingapi/quickbooks-desktop@0.12.4
 ```
 
 ## Requirements
