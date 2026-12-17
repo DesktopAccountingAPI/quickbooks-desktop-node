@@ -29,7 +29,6 @@ import {
   RateLimitError,
   RequestHandle,
   RequestPendingError,
-  ResultUnavailableError,
   UnprocessableEntityError,
   VERSION,
   type Invoice,
@@ -164,6 +163,18 @@ describe("writes", () => {
     const { fetch, calls } = scriptedFetch([json(201, invoice("7"))]);
     await client(fetch).qbd.invoices.create({ customerId: "c1", transactionDate: "2026-10-05", lines: [{ rate: "0.10" }] });
     assert.deepEqual(JSON.parse(calls[0]!.body!), { customerId: "c1", transactionDate: "2026-10-05", lines: [{ rate: "0.10" }] });
+  });
+
+  test("a 500 INTERNAL_ERROR with outcome unknown (unconfirmed submit) stops after one HTTP attempt with no poll", async () => {
+    const { fetch, calls } = scriptedFetch([
+      apiError(500, { type: "INTERNAL_ERROR", code: "INTERNAL_ERROR", outcome: "unknown", retryable: true, message: "The connection did not confirm that it queued this write.", details: { requestId: "req_1" } }, { "Daapi-Should-Retry": "true", "Retry-After": "0" }),
+      json(200, requestResource("succeeded")),
+    ]);
+    await assert.rejects(
+      client(fetch).qbd.invoices.create({ customerId: "c1", lines: [{ rate: "1.00" }] }),
+      (e: unknown) => e instanceof InternalError && (e as { outcome?: unknown }).outcome === "unknown" && (e as Error).message.includes("The connection did not confirm that it queued this write."),
+    );
+    assert.equal(calls.length, 1, "no retry and no status poll");
   });
 
   test("outcome unknown is never retried", async () => {
@@ -370,21 +381,6 @@ describe("async mode", () => {
     await assert.rejects(handle.result(), RequestPendingError);
   });
 
-  for (const resultExpired of [false, true]) test(`result() on a write recovered without its result raises ResultUnavailableError with the object ID (resultExpired ${resultExpired})`, async () => {
-    const recovered = requestResource("succeeded", { outcome: "applied", result: null, resultExpired, recovered: true, recoveredObjectId: "8000000C-1700000000" });
-    const { fetch } = scriptedFetch([json(202, requestResource("queued")), json(200, recovered)]);
-    const handle = await client(fetch).qbd.invoices.create({ customerId: "c" }, { async: true, idempotencyKey: "key-1" });
-    await assert.rejects(handle.result(), (e: unknown) => {
-      assert.ok(e instanceof ResultUnavailableError, String(e));
-      assert.ok(e instanceof InternalError);
-      assert.equal(e.requestId, "req_1");
-      assert.equal(e.outcome, "applied");
-      assert.equal(e.recoveredObjectId, "8000000C-1700000000");
-      assert.equal(e.retryable, false);
-      assert.equal(e.idempotencyKey, "key-1");
-      return true;
-    });
-  });
 });
 
 describe("pagination", () => {

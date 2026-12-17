@@ -8,7 +8,7 @@
 // │  ├─ InternalError        ── ResultUnavailableError
 // ├─ ApiConnectionError      no response (network failure) ── ApiTimeoutError
 // ├─ ApiUserAbortError       the caller's AbortSignal fired
-// ├─ RequestPendingError     the request is still running when the client timeout ends
+// ├─ RequestPendingError     the SDK did not return a final result
 // └─ WebhookVerificationError
 //
 // Conductor-compatible names (conductor-node): ConductorError = DaapiError, APIError = ApiError,
@@ -24,9 +24,8 @@ import type { ErrorCode, ErrorFix, ErrorType, Request } from "../generated/model
 export class DaapiError extends Error {
   /**
    * The `Idempotency-Key` the SDK sent for the write that raised this error (generated once per
-   * call unless you passed `idempotencyKey`), else null. Resend a write whose outcome is
-   * `pending` or `unknown`, or that failed without a response, only with this key: the API then
-   * returns the original request instead of writing twice.
+   * call unless you passed `idempotencyKey`), else null. Check a pending write by request ID. For
+   * an unknown outcome, check the request and verify the change in QuickBooks. Do not resend either.
    */
   idempotencyKey: string | null = null;
 
@@ -143,22 +142,12 @@ export class InternalError extends ApiError {}
 
 /**
  * The result is no longer available. For a write that was applied (`outcome` `applied`), never send
- * it again: read the object instead, by `recoveredObjectId` when it is set (the platform recovered
- * the write after a lost acknowledgement), or by your `externalId` or `refNumber`. For a read
- * (`outcome` `not_applicable`), it is safe to send the read again. Raised for a recovered write
- * (`result` null) and for `500 INTERNAL_ERROR` with `details.reason` `result_unavailable`. The SDK
- * never retries it. It is an `InternalError` because the API classifies it as `INTERNAL_ERROR`.
+ * it again: read the object instead, by your `externalId` or `refNumber`. For a read (`outcome`
+ * `not_applicable`), it is safe to send the read again. Raised for `500 INTERNAL_ERROR` with
+ * `details.reason` `result_unavailable`. The SDK never retries it. It is an `InternalError` because
+ * the API classifies it as `INTERNAL_ERROR`.
  */
-export class ResultUnavailableError extends InternalError {
-  /** QuickBooks ID of the object the write created or changed (`details.recoveredObjectId`), or null when the API did not name one. */
-  readonly recoveredObjectId: string | null;
-
-  constructor(status: number | null, body: ErrorBody | undefined, headers?: Headers) {
-    super(status, body, headers);
-    const id = body?.details?.["recoveredObjectId"];
-    this.recoveredObjectId = typeof id === "string" && id !== "" ? id : null;
-  }
-}
+export class ResultUnavailableError extends InternalError {}
 
 /** Progress of an auto-paginating iteration when its cursor expired. */
 export interface CursorProgress {
@@ -264,19 +253,18 @@ export class InternalServerError extends ApiError {
 }
 
 /**
- * The request is still running in QuickBooks when the call stopped waiting for it
- * (`504 QBD_REQUEST_TIMEOUT` followed by long-polling, or `RequestHandle.wait()`). It was not
- * resubmitted. The SDK raises this error, never the error of a failed poll, whenever it cannot
- * learn the request's final state: a poll that failed with `429`, `5xx`, `404` or a network error
- * says nothing about the write. Never resend the write with a new key; check it later with
- * `client.requests.retrieve(err.requestId, { waitSeconds: 60 })`, or resend it with
- * `err.idempotencyKey`, which returns the original request.
+ * The SDK did not return a final result (after `504 QBD_REQUEST_TIMEOUT` and long-polling, or from
+ * a request handle). It was not resubmitted. The SDK raises this error, never the error of a failed
+ * poll, whenever it cannot learn the request's final state: a poll that failed with `429`, `5xx`,
+ * `404` or a network error says nothing about the write. Check the request by ID
+ * (`client.requests.retrieve(err.requestId, { waitSeconds: 60 })`) or wait for a subscribed
+ * webhook. Do not resend a pending write.
  */
 export class RequestPendingError extends DaapiError {
   readonly requestId: string;
   /** The last request snapshot seen while polling, if any. */
   readonly request: Request | null;
-  /** The `504 QBD_REQUEST_TIMEOUT` error (with `details.diagnosis`) that started the wait, if any. Also `cause`. */
+  /** The `504 QBD_REQUEST_TIMEOUT` error (with `details.diagnosis` when available) that started the wait, if any. Also `cause`. */
   readonly timeoutError: ApiError | null;
   /** The error of the poll that failed, if waiting ended because a poll failed rather than at the deadline. */
   readonly pollError: DaapiError | null;
@@ -286,10 +274,11 @@ export class RequestPendingError extends DaapiError {
     request: Request | null,
     options: { timeoutError?: ApiError | null; pollError?: DaapiError | null; idempotencyKey?: string | null } = {},
   ) {
-    const why = options.pollError ? `checking it failed (${options.pollError.message})` : "the call's time budget ended";
+    const pollNote = options.pollError ? ` (checking it failed: ${options.pollError.message})` : "";
+    const lastStatus = request?.status ? ` Last observed status was ${request.status}.` : "";
     super(
-      `Request ${requestId} is still ${request?.status ?? "pending"}: ${why}. It was not resubmitted; retrieve it with client.requests.retrieve("${requestId}")` +
-        (options.idempotencyKey ? ` or resend it only with Idempotency-Key ${options.idempotencyKey}.` : "."),
+      `The SDK did not return a final result for request ${requestId}${pollNote}.${lastStatus} ` +
+        `Check the request by ID with client.requests.retrieve("${requestId}") or wait for a subscribed webhook. Do not resend a pending write.`,
       { cause: options.timeoutError ?? options.pollError ?? undefined },
     );
     this.requestId = requestId;

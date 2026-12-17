@@ -15,13 +15,13 @@ The TypeScript and JavaScript client for [Desktop Accounting API](https://www.de
 npm install @desktopaccountingapi/quickbooks-desktop
 ```
 
-The current version is **0.12.5**. To pin it exactly:
+The current version is **1.0.0**. To pin it exactly:
 
 ```sh
-npm install @desktopaccountingapi/quickbooks-desktop@0.12.5
-pnpm add @desktopaccountingapi/quickbooks-desktop@0.12.5
-yarn add @desktopaccountingapi/quickbooks-desktop@0.12.5
-bun add @desktopaccountingapi/quickbooks-desktop@0.12.5
+npm install @desktopaccountingapi/quickbooks-desktop@1.0.0
+pnpm add @desktopaccountingapi/quickbooks-desktop@1.0.0
+yarn add @desktopaccountingapi/quickbooks-desktop@1.0.0
+bun add @desktopaccountingapi/quickbooks-desktop@1.0.0
 ```
 
 ## Requirements
@@ -42,7 +42,7 @@ export DAAPI_SECRET_KEY="sk_test_..."
 
 `new DesktopAccountingApi()` reads `DAAPI_SECRET_KEY` (and `DAAPI_BASE_URL`, if set). You can also pass `{ apiKey }` explicitly. The SDK checks the key's format and checksum locally, so a mistyped key fails before any network call.
 
-A secret key can read and write every connected company file in its project. Keep it on your server, in a secret manager or environment variable. Never ship it in browser code or a mobile app, and never commit it. The API refuses browser requests from other origins on purpose. If a key leaks, revoke it in the dashboard and create a new one. See [Authentication and API keys](https://www.desktopaccountingapi.com/docs/get-started/authentication/).
+A full-access key can change every connected file in its project. A read-only key cannot. Keep it on your server, in a secret manager or environment variable. Never ship it in browser code or a mobile app, and never commit it. The API refuses browser requests from other origins on purpose. If a key leaks, revoke it in the dashboard and create a new one. See [Authentication and API keys](https://www.desktopaccountingapi.com/docs/get-started/authentication/).
 
 ## Quickstart
 
@@ -107,7 +107,7 @@ More options, and what to do when a cursor expires, are in [Pagination](#paginat
 
 ### Create a record with an idempotency key
 
-Every write sends an `Idempotency-Key`. Pass your own, derived from your data, so a retry after a crash or timeout returns the first result instead of creating a duplicate:
+Every write sends an `Idempotency-Key`. Save one key per write. SDKs generate a new key per call unless you supply one. For an allowed retry within seven days, send the identical request with its original key:
 
 ```ts
 const invoice = await client.qbd.invoices.create(
@@ -347,10 +347,10 @@ Every error extends `DaapiError`:
 | `ApiError` | Any error response from the API. Unknown error types use this class. |
 | `InvalidRequestError`, `AuthenticationError`, `PermissionError`, `BillingError`, `RateLimitError`, `IntegrationConnectionError`, `IntegrationError`, `OutcomeUnknownError`, `InternalError` | One subclass of `ApiError` per error `type`. |
 | `CursorExpiredError` | `InvalidRequestError` for an expired cursor, with progress fields. |
-| `ResultUnavailableError` | `InternalError`: the result is no longer available. For an applied write (`outcome` `applied`), never send it again; read the object instead (`recoveredObjectId` when set). For a read (`not_applicable`), it is safe to send it again. |
+| `ResultUnavailableError` | `InternalError`: the result is no longer available. For an applied write (`outcome` `applied`), never send it again; read the object instead. For a read (`not_applicable`), it is safe to send it again. |
 | `ApiConnectionError`, `ApiTimeoutError` | No response arrived (connection failure or client timeout) after all retries. |
 | `ApiUserAbortError` | Your `signal` aborted the call. |
-| `RequestPendingError` | The request is still running in QuickBooks when the client timeout ends. It has `requestId`. |
+| `RequestPendingError` | The SDK did not return a final result. Check the request by ID or wait for a subscribed webhook. Do not resend a pending write. It has `requestId`. |
 | `WebhookVerificationError` | Webhook signature, timestamp or payload check failed. |
 
 The Conductor names work too (see [Porting from Conductor](#porting-from-conductor)): `ConductorError`, `APIError`, `APIConnectionError`, `APIConnectionTimeoutError`, `APIUserAbortError` and `PermissionDeniedError` are the classes above, and `BadRequestError` (400), `NotFoundError` (404), `ConflictError` (409), `UnprocessableEntityError` (422) and `InternalServerError` (5xx) match any `ApiError` with that HTTP status in an `instanceof` check. Every class is also a static property of the client class (`DesktopAccountingApi.APIError`).
@@ -375,7 +375,7 @@ Include the `requestId` when you contact support. See the [error handling guide]
 
 ## Retries and idempotency
 
-Every write (create, update, delete, void, passthrough, auth session) sends an `Idempotency-Key`. The SDK generates a UUID once per call and reuses it on every retry of that call, so a retried write cannot create a duplicate. Pass your own key (`{ idempotencyKey }`) to make a write idempotent across processes and restarts. Every error of a write carries the key it was sent with (`err.idempotencyKey`), and so do `withResponse()` results and request handles, so a write that failed without a definite outcome can be resent safely with the same key.
+Every write (create, update, delete, void, passthrough, auth session) sends an `Idempotency-Key`. Save one key per write. SDKs generate a new key per call unless you supply one. For an allowed retry within seven days, send the identical request with its original key: pass it as `{ idempotencyKey }`. The SDK reuses a call's key on its own retries of that call. Every error of a write carries the key it was sent with (`err.idempotencyKey`), and so do `withResponse()` results and request handles.
 
 The SDK retries (up to `maxRetries`, default 2):
 
@@ -393,7 +393,7 @@ There are three timeouts:
 - `totalTimeout` (client, milliseconds, no default) limits the whole call: every attempt, the waits between retries, and the wait for a pending request. An attempt still running when it ends is cut off (`ApiTimeoutError`), and no retry starts that could not finish in time.
 - `serverTimeout` (server, seconds) is how long the API waits for QuickBooks before it answers. The server default is 90 seconds (60 for the health check).
 
-If QuickBooks is still working when the server timeout ends, the API answers `504 QBD_REQUEST_TIMEOUT` with the request ID. The SDK does not resubmit. It long-polls `GET /v1/requests/{id}` until the call's deadline (`totalTimeout`, else `timeout`, measured from the start of the call) and then returns the typed result, throws the request's typed error, or throws `RequestPendingError` with `requestId`. It also throws `RequestPendingError`, never the poll's own error, when a poll fails (`429`, `5xx`, `404`, network): that error says nothing about the write. `err.timeoutError` is the original 504 (with `details.diagnosis`) and `err.idempotencyKey` the key the write was sent with; resend only with that key. Check the request later:
+After `504 QBD_REQUEST_TIMEOUT`, the SDK polls the original request by ID while time remains. It does not resubmit: it long-polls `GET /v1/requests/{id}` until the call's deadline (`totalTimeout`, else `timeout`, measured from the start of the call) and then returns the typed result, throws the request's typed error, or throws `RequestPendingError` with `requestId`. It also throws `RequestPendingError`, never the poll's own error, when a poll fails (`429`, `5xx`, `404`, network): that error says nothing about the write. `err.timeoutError` is the original 504 (with `details.diagnosis` when available) and `err.idempotencyKey` the key the write was sent with. Check a pending write by request ID. For an unknown outcome, check the request and verify the change in QuickBooks. Do not resend either. To check later:
 
 ```ts
 import { RequestPendingError } from "@desktopaccountingapi/quickbooks-desktop";
@@ -403,7 +403,7 @@ try {
 } catch (err) {
   if (!(err instanceof RequestPendingError)) throw err;
   const request = await client.requests.retrieve(err.requestId);
-  console.log(request.status); // still "queued" or "running"; a webhook reports the result
+  console.log(request.status); // the current status. A webhook reports status. Retrieve the request for its result.
 }
 ```
 
@@ -457,7 +457,7 @@ Passthrough is a write when any message is not a query, so it always sends an id
 
 ## Porting from Conductor
 
-Code written for `conductor-node` runs on this SDK with two edits: the import and the API key. The resource tree, method names, parameter names and response fields are the same, and the Conductor names of the options and error classes are accepted.
+The invoice list example below ports with a new import, API key and end-user ID. The options and common errors shown here carry over. Check filters, pagination and custom field writes against the migration guide.
 
 ```ts harness=none
 // Before (conductor-node):
@@ -467,7 +467,7 @@ import Conductor from "@desktopaccountingapi/quickbooks-desktop";
 
 const conductor = new Conductor({ apiKey: process.env["DAAPI_SECRET_KEY"] });
 
-// Everything below is unchanged Conductor code.
+// Use your new end-user ID here.
 const endUserId = "eu_01j9x4m6v4c8k2t7q0r5s3w1zb";
 await conductor.qbd.healthCheck({ conductorEndUserId: endUserId });
 for await (const invoice of conductor.qbd.invoices.list({ conductorEndUserId: endUserId, limit: 50 })) {
@@ -478,7 +478,7 @@ const page = await conductor.qbd.invoices.list({ conductorEndUserId: endUserId, 
 console.log(page.data.length, page.nextCursor);
 ```
 
-Errors keep Conductor's class names and fields, including the `err.error.error` unwrapping from Conductor's documentation:
+These error names carry over, with the `err.error.error` unwrapping from Conductor's documentation:
 
 ```ts harness=none
 import Conductor, { NotFoundError } from "@desktopaccountingapi/quickbooks-desktop";
@@ -500,7 +500,7 @@ try {
 }
 ```
 
-Client options keep their Conductor names:
+These client options carry over:
 
 ```ts harness=none
 import Conductor from "@desktopaccountingapi/quickbooks-desktop";
@@ -529,11 +529,11 @@ The [migration guide](https://www.desktopaccountingapi.com/docs/get-started/migr
 
 ## Versioning and changelog
 
-- The package follows [semantic versioning](https://semver.org/). Before 1.0, a minor version may contain breaking changes; they are marked Breaking in the [CHANGELOG](https://github.com/DesktopAccountingAPI/quickbooks-desktop-node/blob/main/CHANGELOG.md).
+- The package follows [semantic versioning](https://semver.org/): from 1.0.0, a breaking change needs a new major version. Before 1.0, a minor version could contain breaking changes; they are marked Breaking in the [CHANGELOG](https://github.com/DesktopAccountingAPI/quickbooks-desktop-node/blob/main/CHANGELOG.md).
 - The Node.js, Python, .NET and Java SDKs and the [MCP server](https://github.com/DesktopAccountingAPI/quickbooks-desktop-mcp) are released together with the same version number, generated from the same API contract.
 - Every release is listed in [CHANGELOG.md](CHANGELOG.md) and tagged `v<version>` on GitHub.
-- The HTTP API is versioned in its path (`/v1`) and is additive-only from launch day. After launch, a breaking change requires a new version or an announced deprecation. Additive changes include new operations, fields, enum values and error codes; accept fields and enum values you do not know. This HTTP policy is separate from SDK versioning.
-- Each release records the exact contract it was generated from in `.daapi-sdk.json` (contract sha256 `8f752ea41eb0...`, generator version, operation count) and exports it as `CONTRACT_SHA256` and `API_VERSION`. `VERSION` is the package version, also sent as `User-Agent: desktopaccountingapi-node/<version>`.
+- The HTTP API is versioned in its path (`/v1`). Since 2026-12-17, with SDK 1.0.0, `/v1` changes are additive only. Breaking API changes require a new version path. This policy applies regardless of client or SDK version. Additive changes include new operations, fields, enum values and error codes; accept fields and enum values you do not know.
+- Each release records the exact contract it was generated from in `.daapi-sdk.json` (contract sha256 `ee48454ea5d5...`, generator version, operation count) and exports it as `CONTRACT_SHA256` and `API_VERSION`. `VERSION` is the package version, also sent as `User-Agent: desktopaccountingapi-node/<version>`.
 
 ## Support
 

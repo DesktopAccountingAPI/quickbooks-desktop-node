@@ -12,7 +12,6 @@ export const WebhookEventType = {
   REQUEST_FAILED: "request.failed",
   REQUEST_CANCELED: "request.canceled",
   REQUEST_OUTCOME_UNKNOWN: "request.outcome_unknown",
-  REQUEST_OUTCOME_RESOLVED: "request.outcome_resolved",
   CONNECTION_SETUP_COMPLETED: "connection.setup_completed",
   CONNECTION_STATUS_CHANGED: "connection.status_changed",
   CONNECTION_COMPANY_FILE_REMARKED: "connection.company_file_remarked",

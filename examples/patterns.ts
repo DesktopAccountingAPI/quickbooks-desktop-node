@@ -1,7 +1,7 @@
 // The README's patterns in one compile-checked file: pagination, writes with idempotency keys,
 // async mode, typed errors, raw responses, passthrough and webhook verification.
 //
-//   DAAPI_SECRET_KEY=sk_test_... DAAPI_END_USER_ID=eu_... node examples/patterns.ts
+//   DAAPI_SECRET_KEY=sk_test_... DAAPI_END_USER_ID=eu_... node examples/patterns.ts [--async]
 
 import {
   CursorExpiredError,
@@ -37,31 +37,40 @@ const input: InvoiceCreateInput = {
   transactionDate: "2026-10-05",
   lines: [{ itemId: "80000005-1700000000", quantity: 2, rate: "52.75" }],
 };
-try {
-  const invoice: Invoice = await client.qbd.invoices.create(input, { idempotencyKey: "order-8812-invoice" });
-  console.log(invoice.id, invoice.subtotal);
 
-  // Clear the memo (null) and leave everything else unchanged (omitted).
-  await client.qbd.invoices.update(invoice.id, { revisionNumber: invoice.revisionNumber, memo: null });
+// The synchronous write and the async write are separate runs, so a pending or unknown write is never
+// followed by another create with a fresh key. Select the async run with --async.
+const asyncRun = process.argv.includes("--async");
 
-  // Raw response.
-  const { data, requestId, response } = await client.qbd.invoices.retrieve(invoice.id).withResponse();
-  console.log(data.refNumber, requestId, response.headers.get("daapi-warnings"));
-} catch (err) {
-  if (err instanceof IntegrationConnectionError && err.code === ErrorCode.QBD_MODAL_DIALOG_OPEN) {
-    console.log(err.userFacingMessage, err.fixes);
-  } else if (err instanceof OutcomeUnknownError) {
-    console.log(`check ${err.requestId} before retrying`);
-  } else if (err instanceof RequestPendingError) {
-    console.log(`still running: ${err.requestId}`);
-  } else throw err;
+if (!asyncRun) {
+  try {
+    const invoice: Invoice = await client.qbd.invoices.create(input, { idempotencyKey: "order-8812-invoice" });
+    console.log(invoice.id, invoice.subtotal);
+
+    // Clear the memo (null) and leave everything else unchanged (omitted).
+    await client.qbd.invoices.update(invoice.id, { revisionNumber: invoice.revisionNumber, memo: null });
+
+    // Raw response.
+    const { data, requestId, response } = await client.qbd.invoices.retrieve(invoice.id).withResponse();
+    console.log(data.refNumber, requestId, response.headers.get("daapi-warnings"));
+  } catch (err) {
+    if (err instanceof IntegrationConnectionError && err.code === ErrorCode.QBD_MODAL_DIALOG_OPEN) {
+      console.log(err.userFacingMessage, err.fixes);
+    } else if (err instanceof OutcomeUnknownError) {
+      console.log(`Check request ${err.requestId} and verify the change in QuickBooks. Do not resend.`);
+    } else if (err instanceof RequestPendingError) {
+      console.log(`No final result returned. Check request ${err.requestId}. Do not resend.`);
+    } else throw err;
+  }
 }
 
-// Async mode.
-const handle = await client.qbd.invoices.create(input, { async: true, queueTtl: 3600 });
-console.log(handle.id, handle.request.status);
-const created = await handle.wait({ timeout: 120_000 });
-console.log(created.refNumber);
+// Async mode (node examples/patterns.ts --async).
+if (asyncRun) {
+  const handle = await client.qbd.invoices.create(input, { async: true, queueTtl: 3600 });
+  console.log(handle.id, handle.request.status);
+  const created = await handle.wait({ timeout: 120_000 });
+  console.log(created.refNumber);
+}
 
 // Passthrough: qbXML as JSON, or raw XML.
 const json = await client.endUsers.passthrough(client.endUserId ?? "eu_...", { CustomerQueryRq: { MaxReturned: 5 } });

@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { OutcomeUnknownError, type BatchCustomerCreateResult, type BatchInvoiceListResult, type BatchRequestInput, type BatchResultFor, type Customer } from "../../src/index.ts";
+import { OutcomeUnknownError, type BatchCustomerCreateResult, type BatchInvoiceListResult, type BatchRequestInput, type BatchResultFor, type Customer, type ItemLineCreateInput, type PurchaseItemLineCreateInput } from "../../src/index.ts";
 import { apiError, client, invoice, json, scriptedFetch } from "./helpers.ts";
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
@@ -69,5 +69,28 @@ describe("qbd.batch", () => {
       (e: unknown) => e instanceof OutcomeUnknownError && (e.details["members"] as unknown[]).length === 1,
     );
     assert.equal(calls.length, 1);
+  });
+
+  // Bills and item receipts: an existing ItemLineCreateInput[] still fits itemLines, and a list that
+  // mixes a purchase-order linked line in goes out as one itemLines array, in order, link intact.
+  test("bill and item receipt item lines: an old list and a mixed list with a purchase-order link", async () => {
+    const plain: ItemLineCreateInput = { itemId: "80000001-1", quantity: 1 };
+    const linked: PurchaseItemLineCreateInput = { quantity: 2, linkToTransactionLine: { transactionId: "PO-1", transactionLineId: "PO-1-L2" } };
+    const old: ItemLineCreateInput[] = [plain];
+    const plainWire = { itemId: "80000001-1", quantity: 1 };
+    const wire = [plainWire, { quantity: 2, linkToTransactionLine: { transactionId: "PO-1", transactionLineId: "PO-1-L2" } }];
+    const created = (objectType: string) => json(201, { id: "1-1", objectType });
+    const { fetch, calls } = scriptedFetch([created("qbd_bill"), created("qbd_bill"), created("qbd_item_receipt"), json(200, { ...response, results: [] })]);
+    const c = client(fetch);
+    await c.qbd.bills.create({ vendorId: "V-1", itemLines: old });
+    await c.qbd.bills.create({ vendorId: "V-1", itemLines: [plain, linked] });
+    await c.qbd.itemReceipts.create({ vendorId: "V-1", itemLines: [plain, linked] });
+    await c.qbd.batch({ requests: [{ operationId: "qbd.bills.create", body: { vendorId: "V-1", itemLines: [plain, linked] } }, { operationId: "qbd.itemReceipts.create", body: { vendorId: "V-1", itemLines: old } }] });
+    const bodies = calls.map((x) => JSON.parse(x.body!) as { itemLines?: object[]; requests?: unknown[] });
+    assert.deepEqual(bodies[0], { vendorId: "V-1", itemLines: [plainWire] });
+    assert.deepEqual(bodies[1], { vendorId: "V-1", itemLines: wire });
+    assert.deepEqual(bodies[2], { vendorId: "V-1", itemLines: wire });
+    assert.deepEqual(bodies[3]?.requests, [{ operationId: "qbd.bills.create", body: { vendorId: "V-1", itemLines: wire } }, { operationId: "qbd.itemReceipts.create", body: { vendorId: "V-1", itemLines: [plainWire] } }]);
+    assert.equal("itemId" in (bodies[1]?.itemLines?.[1] ?? {}), false);
   });
 });

@@ -476,7 +476,9 @@ export class BaseClient {
       body = JSON.stringify(input.body);
     }
     const url = this.#o.baseUrl + input.path + buildQuery(input.query);
-    // Every error of a write carries the key it was sent with, so it can be resent safely.
+    // Every error of a write carries the key it was sent with. A write may have reached the API. Keep its key.
+    // For a QuickBooks write, check the request log and company file. For a platform change, check the
+    // affected resource or contact support. Do not resend an unconfirmed write.
     const withKey = <E>(err: E): E => {
       if (idempotencyKey !== null && err instanceof DaapiError && err.idempotencyKey === null) err.idempotencyKey = idempotencyKey;
       return err;
@@ -490,8 +492,8 @@ export class BaseClient {
 
     if ("pendingRequestId" in attempt) {
       if (mode === "async") throw withKey(attempt.error);
-      // 504 QBD_REQUEST_TIMEOUT after the request was sent: never resubmit; long-poll the request
-      // until the call's deadline (the total timeout, else the attempt timeout, from the call start).
+      // 504 QBD_REQUEST_TIMEOUT: the wait ended while the request was queued or in progress. Poll by ID:
+      // long-poll the request until the call's deadline (the total timeout, else the attempt timeout, from the call start).
       const done = await this.#waitFor<unknown>(attempt.pendingRequestId, deadline ?? started + timeout, null, send, { timeoutError: attempt.error, idempotencyKey }).catch((err) => {
         throw withKey(err);
       });
@@ -754,10 +756,6 @@ export function settleRequest<T>(request: Request): { value: T } | undefined {
       // (for example QBD_RESPONSE_UNREADABLE with outcome applied): raise that catalog error,
       // never a null result (codex review #4).
       if (request.error) throw requestError(request);
-      // A single write the platform recovered after a lost acknowledgement: QuickBooks applied it,
-      // but its response body never arrived, so there is no result to return (review R3-03). This
-      // comes before the expiry check: an expired recovered write is still this typed error (SA-03).
-      if (request.result === null && (request.recovered || request.recoveredObjectId)) throw recoveredWriteError(request);
       if (request.resultExpired) {
         throw new DaapiError(`Request ${request.id} succeeded, but its result is past the retention period; retrieve the object instead.`);
       }
@@ -769,22 +767,6 @@ export function settleRequest<T>(request: Request): { value: T } | undefined {
     default:
       return undefined;
   }
-}
-
-function recoveredWriteError(request: Request): ResultUnavailableError {
-  const objectId = request.recoveredObjectId ?? null;
-  return new ResultUnavailableError(null, {
-    type: "INTERNAL_ERROR",
-    code: "INTERNAL_ERROR",
-    message:
-      `Request ${request.id} completed and QuickBooks applied it, but its result is not available: the platform recovered the write without QuickBooks' response. ` +
-      (objectId ? `Retrieve the object by its ID ${objectId}. ` : "") +
-      "Do not send it again.",
-    requestId: request.id,
-    retryable: false,
-    outcome: "applied",
-    details: { requestId: request.id, reason: "result_unavailable", recoveredObjectId: objectId },
-  });
 }
 
 function requestError(request: Request): ApiError {
